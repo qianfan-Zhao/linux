@@ -63,7 +63,7 @@ static struct irq_chip sunxi_pinctrl_level_irq_chip;
  * When using the extended register layout, Bank K does not fit into the
  * space used for the other banks. Instead it lives at offset 0x500.
  */
-static u32 sunxi_bank_offset(const struct sunxi_pinctrl *pctl, u32 pin)
+static u32 sun4i_bank_reg(const struct sunxi_pinctrl_ops *ops, u32 pin)
 {
 	u32 offset = 0;
 
@@ -72,7 +72,32 @@ static u32 sunxi_bank_offset(const struct sunxi_pinctrl *pctl, u32 pin)
 		offset = PIO_BANK_K_OFFSET;
 	}
 
-	return offset + (pin / PINS_PER_BANK) * pctl->bank_mem_size;
+	return offset + (pin / PINS_PER_BANK) * ops->bank_mem_size;
+}
+
+static u32 sun4i_irq_cfg0_reg(const struct sunxi_pinctrl_ops *ops, u8 hw_bank)
+{
+	return IRQ_CFG_REG + hw_bank * IRQ_MEM_SIZE;
+}
+
+static u32 sun4i_irq_ctrl_reg(const struct sunxi_pinctrl_ops *ops, u8 hw_bank)
+{
+	return IRQ_CTRL_REG + hw_bank * IRQ_MEM_SIZE;
+}
+
+static u32 sun4i_irq_status_reg(const struct sunxi_pinctrl_ops *ops, u8 hw_bank)
+{
+	return IRQ_STATUS_REG + hw_bank * IRQ_MEM_SIZE;
+}
+
+static u32 sun4i_irq_debounce_reg(const struct sunxi_pinctrl_ops *ops, u8 hw_bank)
+{
+	return IRQ_DEBOUNCE_REG + hw_bank * IRQ_MEM_SIZE;
+}
+
+static u32 sunxi_bank_offset(const struct sunxi_pinctrl *pctl, u32 pin)
+{
+	return pctl->ops->get_bank_base(pctl->ops, pin);
 }
 
 static void sunxi_mux_reg(const struct sunxi_pinctrl *pctl,
@@ -91,7 +116,7 @@ static void sunxi_data_reg(const struct sunxi_pinctrl *pctl,
 {
 	u32 offset = pin % PINS_PER_BANK * DATA_FIELD_WIDTH;
 
-	*reg   = sunxi_bank_offset(pctl, pin) + DATA_REGS_OFFSET +
+	*reg   = sunxi_bank_offset(pctl, pin) + pctl->ops->data_regs_offset +
 		 offset / BITS_PER_TYPE(u32) * sizeof(u32);
 	*shift = offset % BITS_PER_TYPE(u32);
 	*mask  = (BIT(DATA_FIELD_WIDTH) - 1) << *shift;
@@ -100,12 +125,12 @@ static void sunxi_data_reg(const struct sunxi_pinctrl *pctl,
 static void sunxi_dlevel_reg(const struct sunxi_pinctrl *pctl,
 			     u32 pin, u32 *reg, u32 *shift, u32 *mask)
 {
-	u32 offset = pin % PINS_PER_BANK * pctl->dlevel_field_width;
+	u32 offset = pin % PINS_PER_BANK * pctl->ops->dlevel_field_width;
 
-	*reg   = sunxi_bank_offset(pctl, pin) + DLEVEL_REGS_OFFSET +
+	*reg   = sunxi_bank_offset(pctl, pin) + pctl->ops->dlevel_regs_offset +
 		 offset / BITS_PER_TYPE(u32) * sizeof(u32);
 	*shift = offset % BITS_PER_TYPE(u32);
-	*mask  = (BIT(pctl->dlevel_field_width) - 1) << *shift;
+	*mask  = (BIT(pctl->ops->dlevel_field_width) - 1) << *shift;
 }
 
 static void sunxi_pull_reg(const struct sunxi_pinctrl *pctl,
@@ -113,7 +138,7 @@ static void sunxi_pull_reg(const struct sunxi_pinctrl *pctl,
 {
 	u32 offset = pin % PINS_PER_BANK * PULL_FIELD_WIDTH;
 
-	*reg   = sunxi_bank_offset(pctl, pin) + pctl->pull_regs_offset +
+	*reg   = sunxi_bank_offset(pctl, pin) + pctl->ops->pull_regs_offset +
 		 offset / BITS_PER_TYPE(u32) * sizeof(u32);
 	*shift = offset % BITS_PER_TYPE(u32);
 	*mask  = (BIT(PULL_FIELD_WIDTH) - 1) << *shift;
@@ -157,7 +182,7 @@ sunxi_pinctrl_desc_find_function_by_name(struct sunxi_pinctrl *pctl,
 					 const char *pin_name,
 					 const char *func_name)
 {
-	unsigned long variant = pctl->flags & SUNXI_PINCTRL_VARIANT_MASK;
+	unsigned long variant = pctl->ops->variant & SUNXI_PINCTRL_VARIANT_MASK;
 	int i;
 
 	for (i = 0; i < pctl->desc->npins; i++) {
@@ -210,7 +235,7 @@ sunxi_pinctrl_desc_find_function_by_pin_and_mux(struct sunxi_pinctrl *pctl,
 						const u16 pin_num,
 						const u8 muxval)
 {
-	unsigned long variant = pctl->flags & SUNXI_PINCTRL_VARIANT_MASK;
+	unsigned long variant = pctl->ops->variant & SUNXI_PINCTRL_VARIANT_MASK;
 
 	for (unsigned int i = 0; i < pctl->desc->npins; i++) {
 		const struct sunxi_desc_pin *pin = pctl->desc->pins + i;
@@ -770,10 +795,10 @@ static int sunxi_pinctrl_set_io_bias_cfg(struct sunxi_pinctrl *pctl,
 		val = uV > 1800000 && uV <= 2500000 ? BIT(bank) : 0;
 
 		raw_spin_lock_irqsave(&pctl->lock, flags);
-		reg = readl(pctl->membase + pctl->pow_mod_sel_offset +
+		reg = readl(pctl->membase + pctl->ops->pow_mod_sel_offset +
 			    PIO_POW_MOD_CTL_OFS);
 		reg &= ~BIT(bank);
-		writel(reg | val, pctl->membase + pctl->pow_mod_sel_offset +
+		writel(reg | val, pctl->membase + pctl->ops->pow_mod_sel_offset +
 		       PIO_POW_MOD_CTL_OFS);
 		raw_spin_unlock_irqrestore(&pctl->lock, flags);
 
@@ -782,10 +807,10 @@ static int sunxi_pinctrl_set_io_bias_cfg(struct sunxi_pinctrl *pctl,
 		val = uV <= 1800000 ? 1 : 0;
 
 		raw_spin_lock_irqsave(&pctl->lock, flags);
-		reg = readl(pctl->membase + pctl->pow_mod_sel_offset);
+		reg = readl(pctl->membase + pctl->ops->pow_mod_sel_offset);
 		reg &= ~(1 << bank);
 		writel(reg | val << bank,
-		       pctl->membase + pctl->pow_mod_sel_offset);
+		       pctl->membase + pctl->ops->pow_mod_sel_offset);
 		raw_spin_unlock_irqrestore(&pctl->lock, flags);
 		return 0;
 	default:
@@ -1094,7 +1119,7 @@ static int sunxi_pinctrl_irq_request_resources(struct irq_data *d)
 	struct sunxi_desc_function *func;
 	unsigned int offset;
 	u32 reg, shift, mask;
-	u8 disabled_mux, muxval;
+	u8 muxval;
 	int ret;
 
 	func = sunxi_pinctrl_desc_find_function_by_pin(pctl,
@@ -1107,12 +1132,7 @@ static int sunxi_pinctrl_irq_request_resources(struct irq_data *d)
 	muxval = (readl(pctl->membase + reg) & mask) >> shift;
 
 	/* Change muxing to GPIO INPUT mode if at reset value */
-	if (pctl->flags & SUNXI_PINCTRL_NEW_REG_LAYOUT)
-		disabled_mux = SUN4I_FUNC_DISABLED_NEW;
-	else
-		disabled_mux = SUN4I_FUNC_DISABLED_OLD;
-
-	if (muxval == disabled_mux)
+	if (muxval == pctl->ops->io_disable_mux)
 		sunxi_pmx_set(pctl->pctl_dev, pctl->irq_array[d->hwirq],
 			      SUN4I_FUNC_INPUT);
 
@@ -1140,7 +1160,7 @@ static void sunxi_pinctrl_irq_release_resources(struct irq_data *d)
 static int sunxi_pinctrl_irq_set_type(struct irq_data *d, unsigned int type)
 {
 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
-	u32 reg = sunxi_irq_cfg_reg(pctl->desc, d->hwirq);
+	u32 reg = sunxi_irq_cfg_reg(pctl, pctl->desc, d->hwirq);
 	u8 index = sunxi_irq_cfg_offset(d->hwirq);
 	unsigned long flags;
 	u32 regval;
@@ -1187,7 +1207,7 @@ static int sunxi_pinctrl_irq_set_type(struct irq_data *d, unsigned int type)
 static void sunxi_pinctrl_irq_ack(struct irq_data *d)
 {
 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
-	u32 status_reg = sunxi_irq_status_reg(pctl->desc, d->hwirq);
+	u32 status_reg = sunxi_irq_status_reg(pctl, pctl->desc, d->hwirq);
 	u8 status_idx = sunxi_irq_status_offset(d->hwirq);
 
 	/* Clear the IRQ */
@@ -1197,7 +1217,7 @@ static void sunxi_pinctrl_irq_ack(struct irq_data *d)
 static void sunxi_pinctrl_irq_mask(struct irq_data *d)
 {
 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
-	u32 reg = sunxi_irq_ctrl_reg(pctl->desc, d->hwirq);
+	u32 reg = sunxi_irq_ctrl_reg(pctl, pctl->desc, d->hwirq);
 	u8 idx = sunxi_irq_ctrl_offset(d->hwirq);
 	unsigned long flags;
 	u32 val;
@@ -1214,7 +1234,7 @@ static void sunxi_pinctrl_irq_mask(struct irq_data *d)
 static void sunxi_pinctrl_irq_unmask(struct irq_data *d)
 {
 	struct sunxi_pinctrl *pctl = irq_data_get_irq_chip_data(d);
-	u32 reg = sunxi_irq_ctrl_reg(pctl->desc, d->hwirq);
+	u32 reg = sunxi_irq_ctrl_reg(pctl, pctl->desc, d->hwirq);
 	u8 idx = sunxi_irq_ctrl_offset(d->hwirq);
 	unsigned long flags;
 	u32 val;
@@ -1318,7 +1338,7 @@ static void sunxi_pinctrl_irq_handler(struct irq_desc *desc)
 
 	chained_irq_enter(chip, desc);
 
-	reg = sunxi_irq_status_reg_from_bank(pctl->desc, bank);
+	reg = sunxi_irq_status_reg_from_bank(pctl, pctl->desc, bank);
 	val = readl(pctl->membase + reg);
 
 	if (val) {
@@ -1357,7 +1377,7 @@ static int sunxi_pinctrl_add_function(struct sunxi_pinctrl *pctl,
 static int sunxi_pinctrl_build_state(struct platform_device *pdev)
 {
 	struct sunxi_pinctrl *pctl = platform_get_drvdata(pdev);
-	unsigned long variant = pctl->flags & SUNXI_PINCTRL_VARIANT_MASK;
+	unsigned long variant = pctl->ops->variant & SUNXI_PINCTRL_VARIANT_MASK;
 	void *ptr;
 	int i;
 
@@ -1557,15 +1577,15 @@ static int sunxi_pinctrl_setup_debounce(struct sunxi_pinctrl *pctl,
 
 		writel(src | div << 4,
 		       pctl->membase +
-		       sunxi_irq_debounce_reg_from_bank(pctl->desc, i));
+		       sunxi_irq_debounce_reg_from_bank(pctl, pctl->desc, i));
 	}
 
 	return 0;
 }
 
-int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
-				  const struct sunxi_pinctrl_desc *desc,
-				  unsigned long flags)
+int sunxi_pinctrl_init_with_ops(struct platform_device *pdev,
+				const struct sunxi_pinctrl_desc *desc,
+				const struct sunxi_pinctrl_ops *ops)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct pinctrl_desc *pctrl_desc;
@@ -1588,20 +1608,7 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 
 	pctl->dev = &pdev->dev;
 	pctl->desc = desc;
-	pctl->flags = flags;
-	if (flags & SUNXI_PINCTRL_NEW_REG_LAYOUT) {
-		pctl->bank_mem_size = D1_BANK_MEM_SIZE;
-		pctl->pull_regs_offset = D1_PULL_REGS_OFFSET;
-		pctl->dlevel_field_width = D1_DLEVEL_FIELD_WIDTH;
-	} else {
-		pctl->bank_mem_size = BANK_MEM_SIZE;
-		pctl->pull_regs_offset = PULL_REGS_OFFSET;
-		pctl->dlevel_field_width = DLEVEL_FIELD_WIDTH;
-	}
-	if (flags & SUNXI_PINCTRL_ELEVEN_BANKS)
-		pctl->pow_mod_sel_offset = PIO_11B_POW_MOD_SEL_REG;
-	else
-		pctl->pow_mod_sel_offset = PIO_POW_MOD_SEL_REG;
+	pctl->ops = ops;
 
 	pctl->irq_array = devm_kcalloc(&pdev->dev,
 				       IRQ_PER_BANK * pctl->desc->irq_banks,
@@ -1624,7 +1631,7 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 
 	for (i = 0, pin_idx = 0; i < pctl->desc->npins; i++) {
 		const struct sunxi_desc_pin *pin = pctl->desc->pins + i;
-		unsigned long variant = pctl->flags & SUNXI_PINCTRL_VARIANT_MASK;
+		unsigned long variant = ops->variant & SUNXI_PINCTRL_VARIANT_MASK;
 
 		if (pin->variant && !(variant & pin->variant))
 			continue;
@@ -1745,10 +1752,10 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 	for (i = 0; i < pctl->desc->irq_banks; i++) {
 		/* Mask and clear all IRQs before registering a handler */
 		writel(0, pctl->membase +
-			  sunxi_irq_ctrl_reg_from_bank(pctl->desc, i));
+			  sunxi_irq_ctrl_reg_from_bank(pctl, pctl->desc, i));
 		writel(0xffffffff,
 		       pctl->membase +
-		       sunxi_irq_status_reg_from_bank(pctl->desc, i));
+		       sunxi_irq_status_reg_from_bank(pctl, pctl->desc, i));
 
 		irq_set_chained_handler_and_data(pctl->irq[i],
 						 sunxi_pinctrl_irq_handler,
@@ -1764,4 +1771,46 @@ int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
 gpiochip_error:
 	gpiochip_remove(pctl->chip);
 	return ret;
+}
+
+int sunxi_pinctrl_init_with_flags(struct platform_device *pdev,
+				  const struct sunxi_pinctrl_desc *desc,
+				  unsigned long flags)
+{
+	struct sunxi_pinctrl_ops *ops;
+
+	ops = devm_kzalloc(&pdev->dev, sizeof(*ops), GFP_KERNEL);
+	if (!ops)
+		return -ENOMEM;
+
+	ops->io_disable_mux = SUN4I_FUNC_DISABLED_OLD;
+	ops->data_regs_offset = DATA_REGS_OFFSET;
+	ops->dlevel_regs_offset = DLEVEL_REGS_OFFSET;
+	ops->dlevel_field_width = DLEVEL_FIELD_WIDTH;
+
+	ops->get_bank_base = sun4i_bank_reg;
+	ops->get_irq_cfg0 = sun4i_irq_cfg0_reg;
+	ops->get_irq_ctrl = sun4i_irq_ctrl_reg;
+	ops->get_irq_status = sun4i_irq_status_reg,
+	ops->get_irq_debounce = sun4i_irq_debounce_reg;
+
+	ops->variant = flags & SUNXI_PINCTRL_VARIANT_MASK;
+
+	if (flags & SUNXI_PINCTRL_NEW_REG_LAYOUT) {
+		ops->bank_mem_size = D1_BANK_MEM_SIZE;
+		ops->pull_regs_offset = D1_PULL_REGS_OFFSET;
+		ops->dlevel_field_width = D1_DLEVEL_FIELD_WIDTH;
+
+		ops->io_disable_mux = SUN4I_FUNC_DISABLED_NEW;
+	} else {
+		ops->bank_mem_size = BANK_MEM_SIZE;
+		ops->pull_regs_offset = PULL_REGS_OFFSET;
+	}
+
+	if (flags & SUNXI_PINCTRL_ELEVEN_BANKS)
+		ops->pow_mod_sel_offset = PIO_11B_POW_MOD_SEL_REG;
+	else
+		ops->pow_mod_sel_offset = PIO_POW_MOD_SEL_REG;
+
+	return sunxi_pinctrl_init_with_ops(pdev, desc, ops);
 }

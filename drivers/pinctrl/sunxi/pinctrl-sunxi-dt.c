@@ -337,11 +337,10 @@ static void fill_pin_function(struct device *dev, struct device_node *node,
  * and mux values for each mentioned pin.
  * At the end hand over this structure to the actual sunxi pinctrl driver.
  */
-int sunxi_pinctrl_dt_table_init(struct platform_device *pdev,
-				const u8 *pins_per_bank,
-				const u8 *irq_bank_muxes,
-				struct sunxi_pinctrl_desc *desc,
-				unsigned long flags)
+static int _sunxi_pinctrl_dt_table_init(struct platform_device *pdev,
+					const u8 *pins_per_bank,
+					const u8 *irq_bank_muxes,
+					struct sunxi_pinctrl_desc *desc)
 {
 	struct device_node *pnode = pdev->dev.of_node, *node;
 	struct sunxi_desc_pin *pins;
@@ -368,6 +367,37 @@ int sunxi_pinctrl_dt_table_init(struct platform_device *pdev,
 		pins[i].variant = 0;
 
 	desc->pins = pins;
+	return 0;
+}
+
+int sunxi_pinctrl_dt_table_init(struct platform_device *pdev,
+				const u8 *pins_per_bank,
+				const u8 *irq_bank_muxes,
+				struct sunxi_pinctrl_desc *desc,
+				unsigned long flags)
+{
+	int ret;
+
+	ret = _sunxi_pinctrl_dt_table_init(pdev, pins_per_bank,
+					   irq_bank_muxes, desc);
+	if (ret < 0)
+		return ret;
 
 	return sunxi_pinctrl_init_with_flags(pdev, desc, flags);
+}
+
+int sunxi_pinctrl_dt_table_init_ops(struct platform_device *pdev,
+				    const u8 *pins_per_bank,
+				    const u8 *irq_bank_mutexes,
+				    struct sunxi_pinctrl_desc *desc,
+				    const struct sunxi_pinctrl_ops *ops)
+{
+	int ret;
+
+	ret = _sunxi_pinctrl_dt_table_init(pdev, pins_per_bank,
+					   irq_bank_mutexes, desc);
+	if (ret < 0)
+		return ret;
+
+	return sunxi_pinctrl_init_with_ops(pdev, desc, ops);
 }
