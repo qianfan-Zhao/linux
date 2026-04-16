@@ -1032,6 +1032,9 @@ static int sunxi_pinctrl_gpio_get(struct gpio_chip *chip, unsigned offset)
 
 	val = (readl(pctl->membase + reg) & mask) >> shift;
 
+	/* TODO: SUN4I_FUNC_IRQ(6) should be fixed since not all the chips
+	 * use this value.
+	 */
 	if (set_mux)
 		sunxi_pmx_set(pctl->pctl_dev, pin, SUN4I_FUNC_IRQ);
 
